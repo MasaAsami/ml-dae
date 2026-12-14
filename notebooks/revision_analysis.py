@@ -14,17 +14,26 @@ Implements the two reviewer-requested additional analyses:
 The data-generating process and the propensity-tree / leaf-wise pipeline mirror
 notebooks/tree_based_DEA.ipynb so the numbers are directly comparable with the paper.
 
-Run:  python notebooks/revision_analysis.py
+Run (from any directory):  python notebooks/revision_analysis.py
+All paths are resolved relative to the repository root, so no absolute paths are needed.
 """
+import os
+import sys
 import warnings
 warnings.simplefilter("ignore")
 
 import numpy as np
 import pandas as pd
 from scipy import stats
-from scipy.optimize import fmin_slsqp
 from sklearn.tree import DecisionTreeRegressor
 from sklearn.model_selection import train_test_split
+
+# Repository-relative paths (this file lives in <repo>/notebooks/).
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
+DATA_CSV = os.path.join(REPO_ROOT, "data", "gbizinfo_df_japan2023.csv")
+OUT_DIR = os.path.join(REPO_ROOT, "notebooks")
+sys.path.insert(0, REPO_ROOT)
+from model.dae import ccr_efficiency  # exact LP-based CCR solver  # noqa: E402
 
 TRUE_TAU = 1.0  # E[alpha^(m)] in the DGP (slopes ~ N(1, 0.05^2))
 
@@ -131,33 +140,11 @@ def run_bias_mse(reps=200, size=400, base_seed=10000):
 
 
 # --------------------------------------------------------------------------- #
-# Serial DEA (output-oriented; mirrors notebook's DEA class, no multiprocessing)
+# DEA: exact CCR scores from the shared LP solver in model/dae.py
 # --------------------------------------------------------------------------- #
 def dea_efficiency(inputs, outputs):
-    n, m = inputs.shape
-    r = outputs.shape[1]
-    eff = np.zeros(n)
-    for unit in range(n):
-        def target(x):
-            in_w, out_w = x[:m], x[m:m + r]
-            return np.dot(outputs[unit], out_w) / np.dot(inputs[unit], in_w)
-
-        def constraints(x):
-            in_w, out_w, lam = x[:m], x[m:m + r], x[m + r:]
-            t = target(x)
-            c = []
-            for i in range(m):
-                c.append(t * inputs[unit, i] - np.dot(inputs[:, i], lam))
-            for o in range(r):
-                c.append(np.dot(outputs[:, o], lam) - outputs[unit, o])
-            c.extend(lam.tolist())
-            return np.array(c)
-
-        x0 = np.random.RandomState(unit).rand(m + r + n) - 0.5
-        res = fmin_slsqp(target, x0, f_ieqcons=constraints, disp=False)
-        in_w, out_w = res[:m], res[m:m + r]
-        eff[unit] = (outputs @ out_w / (inputs @ in_w))[unit]
-    return eff
+    """CCR efficiency of every unit; raises if the LP fails or a score is invalid."""
+    return ccr_efficiency(inputs, outputs)
 
 
 def efficient_units(df_tree, d_col="target_input", y_cols=("output_1", "output_2"),
@@ -198,7 +185,7 @@ def run_stability_realdata(seeds=range(50)):
     feat_cols = ["input_capital", "input_assets", "prefecture_others",
                  "prefecture_兵庫県", "prefecture_大阪府", "prefecture_愛知県",
                  "prefecture_東京都", "prefecture_神奈川県"]
-    gbiz = (pd.read_csv("data/gbizinfo_df_japan2023.csv")
+    gbiz = (pd.read_csv(DATA_CSV)
             .dropna(subset=[d_col])
             .query("input_employee > 0 and input_assets > 0 and output_profit > 0"))
     global_corr = {xc: gbiz[[d_col, xc]].corr(method="spearman").values[0][1]
@@ -252,13 +239,30 @@ def run_stability_sim(seeds=range(20)):
     }
 
 
+def run_table1(size=400, seed=2025):
+    """Table 1: global and leaf-wise OLS slopes of Y1, Y2 on D (simulated data).
+    Leaves are listed in the order used in the manuscript (Leaf 1, ..., Leaf 11)."""
+    df, feats = generate_sim_data(size=size, seed=seed)
+    df_tree = fit_partition(df, feats, max_depth=3, min_samples_leaf=30)
+    groups = [("Global", df)] + [(f"Leaf {k + 1} ({lid})", g) for k, (lid, g)
+                                 in enumerate(df_tree.groupby("leaf_id"))]
+    recs = []
+    for name, g in groups:
+        r1 = stats.linregress(g["target_input"], g["output_1"])
+        r2 = stats.linregress(g["target_input"], g["output_2"])
+        recs.append({"leaf": name, "count": len(g),
+                     "slope_y1": r1.slope, "pvalue_y1": r1.pvalue,
+                     "slope_y2": r2.slope, "pvalue_y2": r2.pvalue})
+    return pd.DataFrame(recs)
+
+
 def run_hyperparam_sweep():
     d_col = "input_employee"
     x_cols = ["input_capital", "input_assets"]
     feat_cols = ["input_capital", "input_assets", "prefecture_others",
                  "prefecture_兵庫県", "prefecture_大阪府", "prefecture_愛知県",
                  "prefecture_東京都", "prefecture_神奈川県"]
-    gbiz = (pd.read_csv("data/gbizinfo_df_japan2023.csv")
+    gbiz = (pd.read_csv(DATA_CSV)
             .dropna(subset=[d_col])
             .query("input_employee > 0 and input_assets > 0 and output_profit > 0"))
     recs = []
@@ -278,11 +282,18 @@ if __name__ == "__main__":
     pd.set_option("display.float_format", lambda v: f"{v:.4f}")
 
     print("\n" + "=" * 70)
+    print("Table 1 -- leaf-wise OLS slopes on the simulated data")
+    print("=" * 70)
+    t1 = run_table1()
+    print(t1.to_string(index=False))
+    t1.to_csv(os.path.join(OUT_DIR, "out_table1_leaf_slopes.csv"), index=False)
+
+    print("\n" + "=" * 70)
     print("G -- Bias / MSE of tau^(m): global vs leaf-wise (200 reps, true=1.0)")
     print("=" * 70)
     bm = run_bias_mse(reps=200)
     print(bm.to_string(index=False))
-    bm.to_csv("notebooks/out_bias_mse.csv", index=False)
+    bm.to_csv(os.path.join(OUT_DIR, "out_bias_mse.csv"), index=False)
 
     print("\n" + "=" * 70)
     print("D-2a -- Real data: within-leaf confounding reduction over 50 splits")
@@ -290,7 +301,7 @@ if __name__ == "__main__":
     res, gcorr = run_stability_realdata(seeds=range(50))
     print("Global Spearman corr (D vs covariate):", {k: round(v, 4) for k, v in gcorr.items()})
     print(res.describe().loc[["mean", "std", "min", "max"]].to_string())
-    res.to_csv("notebooks/out_stability_realdata.csv", index=False)
+    res.to_csv(os.path.join(OUT_DIR, "out_stability_realdata.csv"), index=False)
 
     print("\n" + "=" * 70)
     print("D-2b -- Simulation: DEA efficient-set / ranking stability over splits")
@@ -298,11 +309,12 @@ if __name__ == "__main__":
     sim = run_stability_sim(seeds=range(20))
     for k, v in sim.items():
         print(f"  {k:18s}: {v}")
+    pd.DataFrame([sim]).to_csv(os.path.join(OUT_DIR, "out_stability_sim.csv"), index=False)
 
     print("\n" + "=" * 70)
     print("D-2c -- Hyper-parameter sweep (real data): leaves vs mean within-leaf corr")
     print("=" * 70)
     hp = run_hyperparam_sweep()
     print(hp.to_string(index=False))
-    hp.to_csv("notebooks/out_hyperparam_sweep.csv", index=False)
+    hp.to_csv(os.path.join(OUT_DIR, "out_hyperparam_sweep.csv"), index=False)
     print("\nDone.")

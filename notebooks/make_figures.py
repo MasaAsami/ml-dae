@@ -4,11 +4,13 @@ mirroring notebooks/tree_based_DEA.ipynb, plus:
   * improved Fig.4 (multi-leaf / single-leaf) labelling   -> Referee 2 #9 (H)
   * a new stability figure for the sensitivity analysis    -> D-2
 
-Outputs are written into the LaTeX source directory so \\includegraphics picks
-them up after switching the extensions from .png to .pdf.
+Outputs are written to <repo>/figures/ (created automatically if missing).
+All paths are resolved relative to the repository root.
 
-Run:  python notebooks/make_figures.py
+Run (from any directory):  python notebooks/make_figures.py
 """
+import os
+import sys
 import warnings
 warnings.simplefilter("ignore")
 
@@ -20,11 +22,15 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from revision_analysis import REPO_ROOT, DATA_CSV  # noqa: E402
 from revision_analysis import (generate_sim_data, fit_partition, dea_efficiency,
                                run_stability_realdata)
 
 plt.style.use("ggplot")
-TEXDIR = "ReviewerComments/元論文提出tex"
+# Output folder for the manuscript figures (created if it does not exist).
+TEXDIR = os.path.join(REPO_ROOT, "figures")
+os.makedirs(TEXDIR, exist_ok=True)
 
 D_COL = "input_employee"
 Y_COLS = ["output_salse", "output_profit"]
@@ -76,7 +82,7 @@ def fig_sim_regplot():
 # Fig 3 (correlation-hist): within-leaf rank-correlation histogram, real data
 # --------------------------------------------------------------------------- #
 def load_gbiz():
-    return (pd.read_csv("data/gbizinfo_df_japan2023.csv")
+    return (pd.read_csv(DATA_CSV)
             .dropna(subset=[D_COL])
             .query("input_employee > 0 and input_assets > 0 and output_profit > 0"))
 

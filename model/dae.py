@@ -1,74 +1,91 @@
+"""
+CCR (constant returns to scale) DEA efficiency solver.
+
+For each DMU i the input-oriented CCR ratio program
+
+    theta_i = max_{u, v >= 0}  (u . y_i) / (v . x_i)
+              s.t.             (u . y_k) / (v . x_k) <= 1   for every DMU k
+
+is solved exactly through its Charnes-Cooper linearisation (multiplier form)
+
+    theta_i = max_{u, v >= 0}  u . y_i
+              s.t.             v . x_i = 1,
+                               u . y_k - v . x_k <= 0      for every DMU k,
+
+which is a linear program solved with SciPy's HiGHS solver.  Because the LP is
+convex, the solution is a global optimum and theta_i lies in (0, 1] by
+construction.  If the solver reports anything other than success, an error is
+raised instead of silently returning an invalid score.
+
+Usage
+-----
+    dea = DEA(inputs, outputs)   # arrays of shape (n_units, n_inputs) / (n_units, n_outputs)
+    dea.fit()
+    dea.efficiency               # array of shape (n_units, 1)
+"""
 import numpy as np
-from scipy.optimize import fmin_slsqp
-from multiprocessing import Pool
-from tqdm import tqdm
+from scipy.optimize import linprog
 
-def optimize_one_unit(args):
-    inputs, outputs, unit, m, r, n = args
+# Numerical tolerance used to validate scores returned by the LP solver.
+_TOL = 1e-6
 
-    def target(x):
-        in_w, out_w, lambdas = x[:m], x[m:m + r], x[m + r:]
-        denominator = np.dot(inputs[unit], in_w)
-        numerator = np.dot(outputs[unit], out_w)
-        return numerator / denominator
 
-    def constraints(x):
-        in_w, out_w, lambdas = x[:m], x[m:m + r], x[m + r:]
-        t = target(x)
-        constr = []
+def ccr_efficiency(inputs, outputs):
+    """Return the CCR efficiency score of every DMU (1-D array of length n).
 
-        for i in range(m):
-            lhs = np.dot(inputs[:, i], lambdas)
-            constr.append(t * inputs[unit, i] - lhs)
+    Parameters
+    ----------
+    inputs : array-like, shape (n_units, n_inputs), strictly positive
+    outputs : array-like, shape (n_units, n_outputs), non-negative
+    """
+    X = np.asarray(inputs, dtype=float)
+    Y = np.asarray(outputs, dtype=float)
+    if X.ndim != 2 or Y.ndim != 2 or X.shape[0] != Y.shape[0]:
+        raise ValueError("inputs and outputs must be 2-D arrays with the same number of rows")
+    if not (np.all(np.isfinite(X)) and np.all(np.isfinite(Y))):
+        raise ValueError("inputs and outputs must be finite")
+    if np.any(X <= 0) or np.any(Y < 0):
+        raise ValueError("DEA requires strictly positive inputs and non-negative outputs")
 
-        for o in range(r):
-            lhs = np.dot(outputs[:, o], lambdas)
-            constr.append(lhs - outputs[unit, o])
+    n, m = X.shape
+    r = Y.shape[1]
+    # Decision vector z = (u_1..u_r, v_1..v_m); all weights are non-negative.
+    A_ub = np.hstack([Y, -X])          # u . y_k - v . x_k <= 0  for all k
+    b_ub = np.zeros(n)
+    bounds = [(0, None)] * (r + m)
 
-        for u in range(n):
-            constr.append(lambdas[u])
+    eff = np.empty(n)
+    for i in range(n):
+        c = np.concatenate([-Y[i], np.zeros(m)])          # maximise u . y_i
+        A_eq = np.concatenate([np.zeros(r), X[i]])[None]  # v . x_i = 1
+        res = linprog(c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=[1.0],
+                      bounds=bounds, method="highs")
+        if res.status != 0:
+            raise RuntimeError(f"DEA LP failed for unit {i}: {res.message}")
+        eff[i] = -res.fun
 
-        return np.array(constr)
-
-    d0 = m + r + n
-    x0 = np.random.rand(d0) - 0.5
-    result = fmin_slsqp(target, x0, f_ieqcons=constraints, disp=False)
-    in_w, out_w = result[:m], result[m:m + r]
-    denominator = np.dot(inputs, in_w)
-    numerator = np.dot(outputs, out_w)
-    return (numerator / denominator)[unit]
+    # Remove round-off and validate: every score must lie in (0, 1].
+    if np.any(eff <= 0) or np.any(eff > 1 + _TOL):
+        raise RuntimeError(f"invalid DEA scores: min={eff.min()}, max={eff.max()}")
+    return np.minimum(eff, 1.0)
 
 
 class DEA(object):
+    """Thin object wrapper around :func:`ccr_efficiency` (kept for notebook compatibility)."""
 
     def __init__(self, inputs, outputs):
-        self.inputs = inputs
-        self.outputs = outputs
-
-        self.n = inputs.shape[0]
-        self.m = inputs.shape[1]
-        self.r = outputs.shape[1]
-
-        self.unit_ = range(self.n)
-        self.input_ = range(self.m)
-        self.output_ = range(self.r)
-
-        self.output_w = np.zeros((self.r, 1), dtype=float)
-        self.input_w = np.zeros((self.m, 1), dtype=float)
-        self.lambdas = np.zeros((self.n, 1), dtype=float)
-        self.efficiency = np.zeros_like(self.lambdas)
-
+        self.inputs = np.asarray(inputs, dtype=float)
+        self.outputs = np.asarray(outputs, dtype=float)
+        self.n = self.inputs.shape[0]
+        self.m = self.inputs.shape[1]
+        self.r = self.outputs.shape[1]
+        self.efficiency = np.zeros((self.n, 1), dtype=float)
         self.names = []
-
-    def __optimize(self):
-        args = [(self.inputs, self.outputs, unit, self.m, self.r, self.n) for unit in self.unit_]
-        with Pool() as pool:
-            results = list(tqdm(pool.imap(optimize_one_unit, args), total=self.n, desc="Optimizing DEA"))
-        self.efficiency = np.array(results).reshape(-1, 1)
 
     def name_units(self, names):
         assert self.n == len(names)
         self.names = names
 
     def fit(self):
-        self.__optimize()
+        self.efficiency = ccr_efficiency(self.inputs, self.outputs).reshape(-1, 1)
+        return self
