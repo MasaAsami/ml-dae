@@ -10,36 +10,40 @@
 ## Reproducibility (Tree-Based DEA)
 
 All figures, tables, and reported numbers in the *Tree-Based DEA* manuscript can
-be regenerated from this repository.
+be regenerated from this repository. All paths are relative to the repository
+root; no absolute paths or network access are required.
 
-**Environment.** Python 3.9+ with `numpy`, `scipy`, `pandas`, `scikit-learn`,
-`seaborn`, `matplotlib`, and `tqdm`. (`lightgbm` and `mapie` are only needed for
-the separate Orthogonalized-DEA notebook.)
+**Environment.** Python 3.9+; exact tested versions are pinned in
+`requirements.txt` (`pip install -r requirements.txt`). Results were verified to
+be identical with recent releases (numpy 2.4, pandas 3.1, scipy 1.17,
+scikit-learn 1.9). `lightgbm` and `mapie` are only needed for the separate
+Orthogonalized-DEA notebook.
 
 **Contents.**
-- `model/dae.py` — DEA efficiency solver, CCR (constant-returns) ratio form
-  (`fmin_slsqp`); returns a score in `(0, 1]`.
-- `notebooks/tree_based_DEA.ipynb` — simulation study, within-leaf correlation
-  analysis, and the Japanese-firm empirical illustration.
-- `notebooks/revision_analysis.py` — Monte Carlo **bias/MSE** of the focal-input
-  slope `τ⁽ᵐ⁾` (global vs leaf-wise) and the **stability / hyperparameter**
-  sensitivity analyses.
-- `notebooks/make_figures.py` — regenerates every manuscript figure as **vector
-  PDF**.
-- `data/gbizinfo_df_japan2023.csv` — firm-level dataset (METI gBizINFO, FY2023).
+| File | Purpose |
+|---|---|
+| `model/dae.py` | CCR (constant-returns) DEA solver. Each unit's ratio program is solved **exactly** as a linear program (Charnes–Cooper multiplier form, SciPy `linprog` / HiGHS). Scores are guaranteed to lie in `(0, 1]`; a failed LP raises an error instead of returning an invalid score. |
+| `notebooks/tree_based_DEA.ipynb` | Simulation study (Table 1, Fig. 2), within-leaf correlation analysis (Fig. 3), and the Japanese-firm DEA illustration (Fig. 5). Run from the `notebooks/` folder. Table 1's `Leaf 1, …, Leaf 11` correspond to `leaf_id` in ascending order (column `paper_label`). |
+| `notebooks/revision_analysis.py` | Table 1 (leaf-wise slopes), Monte Carlo **bias/MSE** (Table 2), **stability** analyses (Fig. 4 and the efficiency-stability numbers in Sec. 5.4) and the **hyperparameter** sweep (Table 3). |
+| `notebooks/make_figures.py` | Regenerates every manuscript figure as vector PDF into `figures/` (created automatically). |
+| `data/gbizinfo_df_japan2023.csv` | Firm-level dataset (METI gBizINFO, FY2023). |
 
-**Commands** (from the repository root):
+**Commands** (can be run from any directory):
 ```bash
-# Bias/MSE + stability + hyperparameter tables (prints tables; writes CSVs)
+pip install -r requirements.txt
+
+# Tables 1-3 and the stability numbers (prints tables; writes CSVs to notebooks/)
 python notebooks/revision_analysis.py
-#   -> notebooks/out_bias_mse.csv, out_stability_realdata.csv, out_hyperparam_sweep.csv
+#   -> out_table1_leaf_slopes.csv, out_bias_mse.csv, out_stability_realdata.csv,
+#      out_stability_sim.csv, out_hyperparam_sweep.csv
 
 # All manuscript figures as vector PDF
-PYTHONPATH=notebooks python notebooks/make_figures.py
-#   -> sim_regplot.pdf, correlation-hist.pdf, stability-hist.pdf,
-#      multi-leaf.pdf, single-leaf.pdf (written into the LaTeX source directory)
+python notebooks/make_figures.py
+#   -> figures/sim_regplot.pdf, correlation-hist.pdf, stability-hist.pdf,
+#      multi-leaf.pdf, single-leaf.pdf
+
+# Notebook (executes top to bottom without manual changes)
+cd notebooks && jupyter nbconvert --to notebook --execute tree_based_DEA.ipynb
 ```
 
-The figure outputs are written into the manuscript's LaTeX source tree, which is
-kept local (git-ignored); the CSV outputs land alongside the scripts in
-`notebooks/`.
+Runtime: a few minutes on a laptop (the bias/MSE study with 200 replications dominates).
